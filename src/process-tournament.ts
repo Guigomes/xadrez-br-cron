@@ -14,6 +14,7 @@ import { importPairings } from './import-pairings.js';
 import { importStandings, parseTiebreakLegend } from './import-standings.js';
 import { importPgns } from './import-pgns.js';
 import { notifyRoundPublished } from './notify.js';
+import { roundsWorthNotifying } from './notify-rounds.js';
 import {
   isInfo64Url,
   parseInfo64Url,
@@ -184,7 +185,7 @@ async function processInfo64Import(
   let totalPairings = 0;
   let totalPairingsUnmatched = 0;
   let skippedFinishedRounds = 0;
-  const roundsToNotify = new Set<string>();
+  const roundsToNotify = new Map<string, number>(); // roundId -> número da rodada
   for (let rd = 1; rd <= totalRounds; rd++) {
     const alreadyFinished = finishedRounds.has(rd);
     if (alreadyFinished && rd < knownMax - 1 && !hourlyDeepCheck) {
@@ -201,7 +202,7 @@ async function processInfo64Import(
       const r = await importPairings(supabase, row.tournament_id, page.sheet, pairingGroupId);
       totalPairings += r.imported;
       totalPairingsUnmatched += r.unmatched;
-      if (r.roundId && (!alreadyFinished || r.published)) roundsToNotify.add(r.roundId);
+      if (r.roundId && (!alreadyFinished || r.published)) roundsToNotify.set(r.roundId, rd);
     } catch (err) {
       console.warn(`[${row.id}] info64 rodada ${rd} falhou: ${(err as Error).message}`);
     }
@@ -220,7 +221,7 @@ async function processInfo64Import(
     pairingGroupId,
   );
 
-  for (const roundId of roundsToNotify) {
+  for (const roundId of roundsWorthNotifying(roundsToNotify, maxRound)) {
     await notifyRoundPublished(roundId);
   }
 
@@ -352,7 +353,7 @@ export async function processImport(
   let totalPairings = 0;
   let totalPairingsUnmatched = 0;
   let skippedFinishedRounds = 0;
-  const roundsToNotify = new Set<string>();
+  const roundsToNotify = new Map<string, number>(); // roundId -> número da rodada
   for (let rd = 1; rd <= maxRound; rd++) {
     // A última rodada divulgada é revista mesmo estando 'finished': o árbitro pode
     // refazer o emparceiramento (às vezes mais de uma vez) e antes a rodada nunca
@@ -381,7 +382,7 @@ export async function processImport(
       // chegam enquanto o status continua 'ongoing'.
       // Rodada encerrada que só foi revista não notifica a cada execução — só
       // quando mudou de estado (ex.: foi reemparceirada e reabriu).
-      if (r.roundId && (!alreadyFinished || r.published)) roundsToNotify.add(r.roundId);
+      if (r.roundId && (!alreadyFinished || r.published)) roundsToNotify.set(r.roundId, rd);
     } catch (err) {
       // A future round that hasn't been published yet will fail to parse;
       // skip it and continue with the rest.
@@ -401,7 +402,7 @@ export async function processImport(
   // 5. Processa os eventos de push só depois de gravar pairings E standings,
   // para a rota interna do app ler dados consistentes. A deduplicação por
   // evento mora no app; aqui só disparamos.
-  for (const roundId of roundsToNotify) {
+  for (const roundId of roundsWorthNotifying(roundsToNotify, maxRound)) {
     await notifyRoundPublished(roundId);
   }
 
